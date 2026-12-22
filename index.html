@@ -1,3 +1,81 @@
+<?php
+// =========================================================================
+// PHẦN 1: API BACKEND ĐỒNG BỘ DỮ LIỆU THẬT (DÙNG CHUNG CHO WEB & LAUNCHER)
+// Launcher gọi trực tiếp vào: https://domain-cua-ban.com
+// =========================================================================
+if (isset($_GET['get_stats'])) {
+    header('Content-Type: application/json; charset=utf-8');
+    header('Access-Control-Allow-Origin: *');
+
+    // 1. CẤU HÌNH SERVER GAME SA-MP / OPEN.MP
+    $server_ip   = "play.gtasanliferp.vn"; // Hoặc điền thẳng IP số VPS của bạn
+    $server_port = 7777;
+
+    // 2. CẤU HÌNH DATABASE MYSQL CỦA GAMEMODE
+    $db_host = "localhost";
+    $db_user = "root";
+    $db_pass = "";
+    $db_name = "gtasan_rp"; // Đổi thành tên database của bạn
+
+    // Query UDP lấy số người online & đo Ping thật từ server game
+    $status = 'offline';
+    $online = 0;
+    $max    = 500;
+    $ping   = 0;
+
+    $resolved_ip = filter_var($server_ip, FILTER_VALIDATE_IP) ? $server_ip : gethostbyname($server_ip);
+    $socket = @fsockopen("udp://" . $resolved_ip, $server_port, $errno, $errstr, 1);
+
+    if ($socket) {
+        stream_set_timeout($socket, 1);
+        $ipParts = explode('.', $resolved_ip);
+        if (count($ipParts) === 4) {
+            $packet = 'SAMP'
+                . chr($ipParts[0]) . chr($ipParts[1]) . chr($ipParts[2]) . chr($ipParts[3])
+                . chr($server_port & 0xFF) . chr(($server_port >> 8) & 0xFF)
+                . 'i';
+
+            $start = microtime(true);
+            fwrite($socket, $packet);
+            $response = fread($socket, 2048);
+            $calc_ping = round((microtime(true) - $start) * 1000);
+
+            if (substr($response, 0, 4) === 'SAMP') {
+                $status = 'online';
+                $online = ord($response[12]) + (ord($response[13]) << 8);
+                $max    = ord($response[14]) + (ord($response[15]) << 8);
+                $ping   = ($calc_ping > 0) ? $calc_ping : 1;
+            }
+        }
+        fclose($socket);
+    }
+
+    // Đếm Thành viên & Factions từ MySQL
+    $members  = 0;
+    $factions = 0;
+    $conn = @new mysqli($db_host, $db_user, $db_pass, $db_name);
+    if (!$conn->connect_error) {
+        // Sửa 'accounts' thành tên bảng lưu tài khoản trong DB của bạn nếu khác
+        $q1 = $conn->query("SELECT COUNT(*) AS total FROM accounts");
+        if ($q1) $members = (int)$q1->fetch_assoc()['total'];
+
+        // Sửa 'factions' thành tên bảng lưu tổ chức/bang phái trong DB của bạn nếu khác
+        $q2 = $conn->query("SELECT COUNT(*) AS total FROM factions");
+        if ($q2) $factions = (int)$q2->fetch_assoc()['total'];
+        $conn->close();
+    }
+
+    echo json_encode([
+        'status'   => $status,
+        'online'   => $online,
+        'max'      => $max,
+        'ping'     => $ping,
+        'members'  => $members,
+        'factions' => $factions
+    ]);
+    exit;
+}
+?>
 <!DOCTYPE html>
 <html lang="vi">
 <head>
@@ -131,7 +209,7 @@
       to { opacity: 1; transform: translateY(0); }
     }
 
-    /* Home Hero (Split Layout - Khác hẳn bản ảnh mẫu) */
+    /* Home Hero */
     .hero-grid {
       display: grid; grid-template-columns: 1.25fr 0.75fr; gap: 24px;
       align-items: stretch; margin-bottom: 36px;
@@ -298,7 +376,7 @@
     <div class="nav-wrap">
       <div class="logo">
         <div class="logo-box">SL</div>
-        <div>GTASAN LIFE | ROLEPLAY <span></span></div>
+        <div>GTASAN LIFE | <span>ROLEPLAY</span></div>
       </div>
 
       <nav class="menu" id="main-menu">
@@ -324,12 +402,12 @@
     <section id="view-home" class="view active">
       <div class="hero-grid">
         <div class="hero-left">
-          <div class="status-pill"><span class="dot"></span> SERVER ĐANG MỞ • PC & MOBILE</div>
+          <div class="status-pill"><span class="dot" id="server-dot"></span> <span id="server-banner-status">SERVER ĐANG MỞ • PC & MOBILE</span></div>
           <h1>VIẾT NÊN CÂU CHUYỆN CỦA BẠN TẠI <span>GTA SAN LIFE ROLEPLAY</span></h1>
           <p>Máy chủ GTA San Andreas Roleplay thế hệ mới: kinh tế cân bằng, băng đảng tranh địa bàn, cảnh sát tuần tra 24/7 và cộng đồng thân thiện.</p>
           <div class="hero-cta">
             <button class="btn btn-gold" onclick="openModal('download-modal')">▶ Bắt đầu chơi ngay</button>
-            <a class="btn btn-cyan" href="https://discord.gg/k4rmrnkwjf" target="_blank" rel="noreferrer">Discord Cộng đồng</a>
+            <a class="btn btn-cyan" href="https://discord.gg" target="_blank" rel="noreferrer">Discord Cộng đồng</a>
           </div>
           <div class="ip-bar">
             <span style="color:var(--muted);font-size:0.82rem;">IP SERVER:</span>
@@ -344,19 +422,19 @@
             <div class="stat-row">
               <div class="stat-box">
                 <div class="label">Online</div>
-                <div class="val gold">142 / 500</div>
+                <div class="val gold"><span id="stat-online">0</span> / <span id="stat-max">500</span></div>
               </div>
               <div class="stat-box">
                 <div class="label">Ping TB</div>
-                <div class="val cyan">24 ms</div>
+                <div class="val cyan" id="stat-ping">-- ms</div>
               </div>
               <div class="stat-box">
                 <div class="label">Thành viên</div>
-                <div class="val">8,420+</div>
+                <div class="val" id="stat-members">0+</div>
               </div>
               <div class="stat-box">
                 <div class="label">Factions</div>
-                <div class="val">12</div>
+                <div class="val" id="stat-factions">0</div>
               </div>
             </div>
           </div>
@@ -538,14 +616,14 @@
           </div>
           <div class="form-group">
             <label>Mệnh giá nạp</label>
-            <select required>
-              <option value="20000">20.000đ = 20 Coin</option>
-              <option value="50000">50.000đ = 50 Coin</option>
-              <option value="100000">100.000đ = 105 Coin (+5%)</option>
-              <option value="200000">200.000đ = 220 Coin (+10%)</option>
+            <select>
+              <option>20.000đ = 20 Coin</option>
+              <option>50.000đ = 50 Coin</option>
+              <option>100.000đ = 105 Coin (+5%)</option>
+              <option>200.000đ = 220 Coin (+10%)</option>
             </select>
           </div>
-          <button class="btn btn-gold" type="submit">Tạo mã QR thanh toán</button>
+          <button type="submit" class="btn btn-gold">Tạo mã QR thanh toán</button>
         </form>
       </div>
     </section>
@@ -559,20 +637,20 @@
         </div>
       </div>
       <div class="form-box">
-        <form onsubmit="event.preventDefault(); showToast('Đã gửi phiếu hỗ trợ thành công (demo)'); this.reset();">
+        <form onsubmit="event.preventDefault(); showToast('Đã gửi phiếu hỗ trợ thành công!');">
           <div class="form-group">
             <label>Tên nhân vật</label>
             <input type="text" required placeholder="VD: Nguyen_Van_A" />
           </div>
           <div class="form-group">
             <label>Discord ID / Tag</label>
-            <input type="text" required placeholder="VD: @username" />
+            <input type="text" required placeholder="VD: user#1234" />
           </div>
           <div class="form-group">
             <label>Nội dung cần hỗ trợ</label>
-            <textarea rows="4" required placeholder="Mô tả chi tiết vấn đề bạn gặp phải..."></textarea>
+            <textarea rows="4" required placeholder="Mô tả chi tiết vấn đề của bạn..."></textarea>
           </div>
-          <button class="btn btn-gold" type="submit">Gửi yêu cầu</button>
+          <button type="submit" class="btn btn-gold">Gửi yêu cầu</button>
         </form>
       </div>
     </section>
@@ -582,14 +660,14 @@
     © 2026 <strong>SAN LIFE RP</strong> — Không liên kết chính thức với Rockstar Games.
   </footer>
 
-  <!-- MODAL TÀI KHOẢN -->
+  <!-- MODAL ĐĂNG NHẬP -->
   <div class="modal-backdrop" id="auth-modal" onclick="if(event.target===this) closeModal('auth-modal')">
     <div class="modal">
       <div class="modal-head">
         <h3>Đăng nhập tài khoản</h3>
         <button class="close-btn" onclick="closeModal('auth-modal')">✕</button>
       </div>
-      <form onsubmit="event.preventDefault(); showToast('Đăng nhập demo thành công!'); closeModal('auth-modal');">
+      <form onsubmit="event.preventDefault(); closeModal('auth-modal'); showToast('Đăng nhập thành công (bản demo)');">
         <div class="form-group">
           <label>Tên nhân vật / Email</label>
           <input type="text" required placeholder="Nguyen_Van_A" />
@@ -598,7 +676,7 @@
           <label>Mật khẩu</label>
           <input type="password" required placeholder="••••••••" />
         </div>
-        <button class="btn btn-gold" style="width:100%;justify-content:center;" type="submit">Đăng nhập</button>
+        <button type="submit" class="btn btn-gold" style="width:100%;justify-content:center;">Đăng nhập</button>
       </form>
     </div>
   </div>
@@ -610,14 +688,14 @@
         <h3>Tải game & Vào server</h3>
         <button class="close-btn" onclick="closeModal('download-modal')">✕</button>
       </div>
-      <p style="color:var(--muted);font-size:0.9rem;margin-bottom:14px;">Chọn phiên bản phù hợp với thiết bị của mày:</p>
-      <div style="display:grid;gap:10px;margin-bottom:14px;">
-        <button class="btn btn-gold" style="justify-content:center;" onclick="showToast('Thêm link tải bản PC vào đây!')">Tải bản PC (SA-MP / Open.MP)</button>
-        <button class="btn btn-cyan" style="justify-content:center;" onclick="showToast('Thêm link tải bản Android/Mobile vào đây!')">Tải bản Mobile (Launcher)</button>
+      <p style="color:var(--muted);font-size:0.9rem;margin-bottom:16px;">Chọn phiên bản phù hợp với thiết bị của bạn:</p>
+      <div style="display:flex;flex-direction:column;gap:10px;margin-bottom:16px;">
+        <a href="#" class="btn btn-gold" style="justify-content:center;" onclick="event.preventDefault(); showToast('Đang tải Launcher PC...')">Tải bản PC (SA-MP / Open.MP)</a>
+        <a href="#" class="btn btn-cyan" style="justify-content:center;" onclick="event.preventDefault(); showToast('Đang tải APK Mobile...')">Tải bản Mobile (Launcher)</a>
       </div>
       <div class="ip-bar" style="width:100%;justify-content:space-between;">
-        <code>play.sanliferp.vn:7777</code>
-        <button class="btn btn-outline" style="padding:4px 10px;font-size:0.78rem;" onclick="copyIP()">Copy IP</button>
+        <code>play.gtasanliferp.vn:7777</code>
+        <button class="btn btn-outline" style="padding:5px 10px;font-size:0.78rem;" onclick="copyIP()">Copy IP</button>
       </div>
     </div>
   </div>
@@ -625,32 +703,75 @@
   <div id="toast"></div>
 
   <script>
-    function switchView(name, btn) {
+    // 1. Chuyển tab trên trang web
+    function switchView(viewId, btnEl) {
       document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
-      document.getElementById('view-' + name).classList.add('active');
       document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
-      if (btn) btn.classList.add('active');
+      const target = document.getElementById('view-' + viewId);
+      if (target) target.classList.add('active');
+      if (btnEl) btnEl.classList.add('active');
       document.getElementById('main-menu').classList.remove('open');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
-    function openModal(id) { document.getElementById(id).classList.add('open'); }
-    function closeModal(id) { document.getElementById(id).classList.remove('open'); }
-
-    function copyIP() {
-      const ip = document.getElementById('server-ip').textContent.trim();
-      navigator.clipboard?.writeText(ip);
-      showToast('Đã copy IP: ' + ip);
+    // 2. Mở / Đóng Modal
+    function openModal(id) {
+      document.getElementById(id).classList.add('open');
+    }
+    function closeModal(id) {
+      document.getElementById(id).classList.remove('open');
     }
 
+    // 3. Copy IP Server
+    function copyIP() {
+      const ipText = document.getElementById('server-ip').innerText;
+      navigator.clipboard.writeText(ipText);
+      showToast('Đã sao chép IP: ' + ipText);
+    }
+
+    // 4. Thông báo Toast góc phải
     let toastTimer;
     function showToast(msg) {
-      const el = document.getElementById('toast');
-      el.textContent = msg;
-      el.classList.add('show');
+      const t = document.getElementById('toast');
+      t.innerText = msg;
+      t.classList.add('show');
       clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+      toastTimer = setTimeout(() => t.classList.remove('show'), 3000);
     }
+
+    // 5. TỰ ĐỘNG ĐỒNG BỘ SỐ NGƯỜI CHƠI, PING, THÀNH VIÊN, FACTIONS
+    async function syncServerStats() {
+      try {
+        const res = await fetch('?get_stats=1&t=' + Date.now());
+        const data = await res.json();
+
+        document.getElementById('stat-online').innerText   = data.online;
+        document.getElementById('stat-max').innerText      = data.max;
+        document.getElementById('stat-members').innerText  = Number(data.members).toLocaleString('en-US') + '+';
+        document.getElementById('stat-factions').innerText = data.factions;
+
+        const pingEl   = document.getElementById('stat-ping');
+        const dotEl    = document.getElementById('server-dot');
+        const bannerEl = document.getElementById('server-banner-status');
+
+        if (data.status === 'online') {
+          pingEl.innerText = data.ping + ' ms';
+          pingEl.style.color = 'var(--cyan)';
+          dotEl.style.background = 'var(--success)';
+          bannerEl.innerText = 'SERVER ĐANG MỞ • PC & MOBILE';
+        } else {
+          pingEl.innerText = 'Offline';
+          pingEl.style.color = 'var(--danger)';
+          dotEl.style.background = 'var(--danger)';
+          bannerEl.innerText = 'SERVER ĐANG BẢO TRÌ';
+        }
+      } catch (err) {
+        console.error('Lỗi đồng bộ server:', err);
+      }
+    }
+
+    syncServerStats();
+    setInterval(syncServerStats, 5000); // Làm mới mỗi 5 giây
   </script>
 </body>
 </html>
